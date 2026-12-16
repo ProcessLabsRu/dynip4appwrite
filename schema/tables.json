@@ -1,0 +1,553 @@
+{
+  "databaseId": "ddm-production",
+  "tables": {
+    "ddm_effects": {
+      "columns": [
+        {
+          "key": "kind",
+          "required": true,
+          "size": 20,
+          "type": "varchar"
+        },
+        {
+          "key": "record_key",
+          "required": true,
+          "size": 36,
+          "type": "varchar"
+        },
+        {
+          "key": "status",
+          "required": true,
+          "size": 20,
+          "type": "varchar"
+        },
+        {
+          "key": "payload",
+          "required": true,
+          "type": "text"
+        },
+        {
+          "key": "attempts",
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "key": "updated_at",
+          "required": true,
+          "type": "datetime"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "kind",
+            "status"
+          ],
+          "key": "kind_status",
+          "type": "key"
+        }
+      ],
+      "permissions": [],
+      "rowSecurity": false
+    },
+    "ddm_inbox": {
+      "columns": [
+        {
+          "key": "user_id",
+          "required": true,
+          "size": 21,
+          "type": "varchar"
+        },
+        {
+          "key": "action",
+          "required": true,
+          "size": 24,
+          "type": "varchar"
+        },
+        {
+          "key": "event_at",
+          "required": true,
+          "size": 20,
+          "type": "varchar"
+        },
+        {
+          "key": "status",
+          "required": true,
+          "size": 24,
+          "type": "varchar"
+        },
+        {
+          "key": "received_at",
+          "required": true,
+          "type": "datetime"
+        }
+      ],
+      "indexes": [],
+      "permissions": [],
+      "rowSecurity": false
+    },
+    "ddm_locks": {
+      "columns": [
+        {
+          "key": "owner",
+          "required": true,
+          "size": 36,
+          "type": "varchar"
+        },
+        {
+          "key": "acquired_at",
+          "required": true,
+          "type": "datetime"
+        }
+      ],
+      "indexes": [],
+      "permissions": [],
+      "rowSecurity": false
+    },
+    "ddm_max_cursor": {
+      "columns": [
+        {
+          "key": "action",
+          "required": true,
+          "size": 24,
+          "type": "varchar"
+        },
+        {
+          "key": "watermark",
+          "required": true,
+          "size": 20,
+          "type": "varchar"
+        },
+        {
+          "key": "event_key",
+          "required": true,
+          "size": 36,
+          "type": "varchar"
+        }
+      ],
+      "indexes": [],
+      "permissions": [],
+      "rowSecurity": false
+    },
+    "dns_records": {
+      "columns": [
+        {
+          "key": "legacy_id",
+          "required": false,
+          "size": 21,
+          "type": "varchar"
+        },
+        {
+          "key": "created_at",
+          "required": true,
+          "type": "datetime"
+        },
+        {
+          "key": "updated_at",
+          "required": true,
+          "type": "datetime"
+        },
+        {
+          "key": "timeweb_record_id",
+          "required": true,
+          "size": 21,
+          "type": "varchar"
+        },
+        {
+          "key": "domain_row_id",
+          "required": true,
+          "size": 36,
+          "type": "varchar"
+        },
+        {
+          "key": "name",
+          "required": true,
+          "size": 253,
+          "type": "varchar"
+        },
+        {
+          "key": "type",
+          "required": true,
+          "size": 16,
+          "type": "varchar"
+        },
+        {
+          "key": "value",
+          "required": true,
+          "size": 2048,
+          "type": "varchar"
+        },
+        {
+          "key": "ttl",
+          "required": true,
+          "type": "integer"
+        },
+        {
+          "key": "is_managed",
+          "required": true,
+          "type": "boolean"
+        },
+        {
+          "key": "is_active",
+          "required": true,
+          "type": "boolean"
+        },
+        {
+          "key": "last_synced_at",
+          "required": false,
+          "type": "datetime"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "timeweb_record_id"
+          ],
+          "key": "timeweb_id",
+          "type": "unique"
+        },
+        {
+          "columns": [
+            "domain_row_id"
+          ],
+          "key": "by_domain",
+          "type": "key"
+        },
+        {
+          "columns": [
+            "is_managed",
+            "is_active",
+            "type"
+          ],
+          "key": "managed_active_type",
+          "type": "key"
+        }
+      ],
+      "permissions": [],
+      "rowSecurity": false
+    },
+    "domains": {
+      "columns": [
+        {
+          "key": "legacy_id",
+          "required": false,
+          "size": 21,
+          "type": "varchar"
+        },
+        {
+          "key": "created_at",
+          "required": true,
+          "type": "datetime"
+        },
+        {
+          "key": "updated_at",
+          "required": true,
+          "type": "datetime"
+        },
+        {
+          "key": "timeweb_domain_id",
+          "required": true,
+          "size": 21,
+          "type": "varchar"
+        },
+        {
+          "key": "fqdn",
+          "required": true,
+          "size": 253,
+          "type": "varchar"
+        },
+        {
+          "key": "is_active",
+          "required": true,
+          "type": "boolean"
+        },
+        {
+          "key": "is_monitoring",
+          "required": true,
+          "type": "boolean"
+        },
+        {
+          "key": "last_synced_at",
+          "required": false,
+          "type": "datetime"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "timeweb_domain_id"
+          ],
+          "key": "timeweb_id",
+          "type": "unique"
+        }
+      ],
+      "permissions": [],
+      "rowSecurity": false
+    },
+    "ip_checks": {
+      "columns": [
+        {
+          "key": "legacy_id",
+          "required": false,
+          "size": 21,
+          "type": "varchar"
+        },
+        {
+          "key": "ip_address",
+          "required": false,
+          "size": 45,
+          "type": "varchar"
+        },
+        {
+          "key": "source",
+          "required": false,
+          "size": 255,
+          "type": "varchar"
+        },
+        {
+          "key": "status",
+          "required": true,
+          "size": 20,
+          "type": "varchar"
+        },
+        {
+          "key": "error",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "checked_at",
+          "required": true,
+          "type": "datetime"
+        },
+        {
+          "key": "created_at",
+          "required": true,
+          "type": "datetime"
+        },
+        {
+          "key": "previous_ip",
+          "required": false,
+          "size": 45,
+          "type": "varchar"
+        },
+        {
+          "key": "event_id",
+          "required": false,
+          "size": 36,
+          "type": "varchar"
+        },
+        {
+          "key": "outcome_status",
+          "required": false,
+          "size": 20,
+          "type": "varchar"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "checked_at"
+          ],
+          "key": "by_checked_at",
+          "type": "key"
+        }
+      ],
+      "permissions": [],
+      "rowSecurity": false
+    },
+    "ip_events": {
+      "columns": [
+        {
+          "key": "old_ip",
+          "required": true,
+          "size": 45,
+          "type": "varchar"
+        },
+        {
+          "key": "new_ip",
+          "required": true,
+          "size": 45,
+          "type": "varchar"
+        },
+        {
+          "key": "detected_at",
+          "required": true,
+          "type": "datetime"
+        },
+        {
+          "key": "status",
+          "required": true,
+          "size": 20,
+          "type": "varchar"
+        },
+        {
+          "key": "processed_at",
+          "required": false,
+          "type": "datetime"
+        },
+        {
+          "key": "created_at",
+          "required": true,
+          "type": "datetime"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "detected_at"
+          ],
+          "key": "by_detected_at",
+          "type": "key"
+        },
+        {
+          "columns": [
+            "status"
+          ],
+          "key": "by_status",
+          "type": "key"
+        }
+      ],
+      "permissions": [],
+      "rowSecurity": false
+    },
+    "max_subscribers": {
+      "columns": [
+        {
+          "key": "user_id",
+          "required": true,
+          "size": 21,
+          "type": "varchar"
+        },
+        {
+          "key": "username",
+          "required": false,
+          "size": 64,
+          "type": "varchar"
+        },
+        {
+          "key": "is_active",
+          "required": true,
+          "type": "boolean"
+        },
+        {
+          "key": "subscribed_at",
+          "required": true,
+          "type": "datetime"
+        },
+        {
+          "key": "updated_at",
+          "required": true,
+          "type": "datetime"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "user_id"
+          ],
+          "key": "provider_id",
+          "type": "unique"
+        },
+        {
+          "columns": [
+            "is_active"
+          ],
+          "key": "active",
+          "type": "key"
+        }
+      ],
+      "permissions": [],
+      "rowSecurity": false
+    },
+    "system_state": {
+      "columns": [
+        {
+          "key": "current_ip",
+          "required": false,
+          "size": 45,
+          "type": "varchar"
+        },
+        {
+          "key": "previous_ip",
+          "required": false,
+          "size": 45,
+          "type": "varchar"
+        },
+        {
+          "key": "last_ip_check_at",
+          "required": false,
+          "type": "datetime"
+        },
+        {
+          "key": "last_ip_change_at",
+          "required": false,
+          "type": "datetime"
+        },
+        {
+          "key": "last_domain_sync_at",
+          "required": false,
+          "type": "datetime"
+        },
+        {
+          "key": "updated_at",
+          "required": true,
+          "type": "datetime"
+        }
+      ],
+      "indexes": [],
+      "permissions": [],
+      "rowSecurity": false
+    },
+    "telegram_subscribers": {
+      "columns": [
+        {
+          "key": "chat_id",
+          "required": true,
+          "size": 21,
+          "type": "varchar"
+        },
+        {
+          "key": "username",
+          "required": false,
+          "size": 64,
+          "type": "varchar"
+        },
+        {
+          "key": "is_active",
+          "required": true,
+          "type": "boolean"
+        },
+        {
+          "key": "subscribed_at",
+          "required": true,
+          "type": "datetime"
+        },
+        {
+          "key": "updated_at",
+          "required": true,
+          "type": "datetime"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "chat_id"
+          ],
+          "key": "provider_id",
+          "type": "unique"
+        },
+        {
+          "columns": [
+            "is_active"
+          ],
+          "key": "active",
+          "type": "key"
+        }
+      ],
+      "permissions": [],
+      "rowSecurity": false
+    }
+  },
+  "version": 1
+}

@@ -1,0 +1,151 @@
+# Развёртывание Dynamic IP Manager
+
+Целевой контракт этой версии проверен на self-hosted Appwrite 2.8 и
+OpenRuntimes Python 3.12. Эта инструкция не переключает действующий сервис.
+Если Appwrite уже работает, не создавайте второй DNS writer и не запускайте
+повторно bootstrap в заполненной базе.
+
+## Вариант 1: артефакт GitHub Actions или локальная сборка
+
+Это рекомендуемый первый путь для self-hosted без настроенного GitHub App:
+
+1. В GitHub откройте **Actions → Verify and package Appwrite worker → запуск
+   доверенного проверенного коммита в `main` → Artifacts**. Не выкатывайте
+   артефакты из непроверенного pull request. Скачайте ZIP и извлеките внутренний
+   `dynip4appwrite.tar.gz` и `release.json`. GitHub ничего не загружает в Appwrite.
+   Локально архив создаётся той же командой из README.
+2. Сравните SHA-256 архива с `release.json` (`shasum -a 256` или
+   `sha256sum`). В исходниках виден `functions/RELEASE.json` с идентичным
+   fingerprint. Fingerprint удостоверяет состав исходников, но сам по себе
+   не заменяет доверие к проверенному коммиту/автору.
+3. Откройте **Functions → нужная приватная Function → Deployments → Create
+   deployment → Manual**. Выберите `dynip4appwrite.tar.gz` и не включайте
+   **Activate deployment** для рабочего сервиса. Entrypoint `ip_cycle.py`,
+   срок исполнения 90 секунд. Для этого готового архива **Build Commands
+   пустые**: Git-only `build_check.py` намеренно не входит в архив.
+   Проверьте статус `ready`, скачанный source и точный SHA перед выбором
+   новой сборки. Не меняйте рабочую функцию без отдельного окна.
+4. Как альтернатива CI после правки исходников: сначала ревью, затем
+   `python3 tools/build_bundle.py --refresh-manifest`, повторные тесты и новый
+   архив. При смене fingerprint обновите разрешающий pin **только у
+   согласованного релиза**, не в GitHub и не до окна переключения.
+
+## Вариант 2: Appwrite сам собирает из GitHub
+
+На self-hosted этого нет из коробки. Администратор отдельно настраивает
+[GitHub App по официальному руководству Appwrite](https://appwrite.io/docs/advanced/self-hosting/configuration/version-control).
+Нужны публично достижимый HTTPS UI/API Appwrite, callback и webhook точно по
+руководству, разрешения GitHub App и его установка только на нужный репозиторий.
+Не нужно открывать саму функцию или публиковать дополнительные порты.
+Значения задаются **в конфигурации сервера Appwrite**, не в проекте и не в Git:
+
+- `_APP_VCS_GITHUB_APP_NAME`
+- `_APP_VCS_GITHUB_APP_ID`
+- `_APP_VCS_GITHUB_CLIENT_ID`
+- `_APP_VCS_GITHUB_PRIVATE_KEY`
+- `_APP_VCS_GITHUB_CLIENT_SECRET`
+- `_APP_VCS_GITHUB_WEBHOOK_SECRET`
+
+Применение конфигурации может пересоздать сервисы Appwrite, поэтому делайте это
+в отдельное окно. Не выводите весь environment для проверки. Затем сначала
+подключите репозиторий к **отдельной выключенной test Function**:
+**Functions → Settings → Version control (Git)**. Параметры:
+
+| Параметр | Значение |
+|---|---|
+| Runtime | Python 3.12 |
+| Repository root | `functions` |
+| Entrypoint | `ip_cycle.py` |
+| Build command | `python3 build_check.py` |
+| Timeout | 90 секунд |
+| Scope | `rows.read`, `rows.write` |
+| Access / events / schedule | Пусто, Function выключена |
+| Git automation | Deploy on push выключен |
+
+Настройки root и entrypoint даны относительно Git root и выбранной папки
+соответственно. Для пробной сборки выберите ветку/коммит вручную, проверьте
+успешный build и ожидаемый fingerprint; затем протестируйте изолированный
+dry-run. По умолчанию push в production-ветку в режиме Git automation может
+сразу выбрать новую сборку. Поэтому не подключайте существующий активный
+writer к Git с включённым deploy on push. Источник Git и ручной архив
+могут отличаться упаковкой; проверяйте общий fingerprint исходников, а
+не сравнивайте служебный Git-архив с SHA ручной сборки.
+
+[Деплой из Git](https://appwrite.io/docs/products/functions/deploy-from-git) ·
+[Настройки Appwrite Functions](https://appwrite.io/docs/products/functions/functions)
+
+## TablesDB
+
+Для новой установки выделите отдельный проект и создайте версионированную
+приватную схему из 7 таблиц данных и 4 технических. Рабочий DB ID —
+`ddm-production` **в вашем выделенном проекте**. Для репетиции используйте
+отдельный проект и DB ID вида `ddm-0123456789ab-staging`. Ничего не
+применяется, пока оператор явно не выбрал цель и команду.
+
+```sh
+python3 tools/tables.py plan
+# DDM_SCHEMA_KEY_FILE — только путь к заранее созданному файлу 0600:
+export DDM_SCHEMA_KEY_FILE="$HOME/.config/dynip/schema-key"
+python3 tools/tables.py apply-empty \
+  --endpoint 'https://appwrite.example.invalid/v1' \
+  --project 'replace-with-test-project' --database 'ddm-0123456789ab-staging' \
+  --confirm-empty-target 'replace-with-test-project/ddm-0123456789ab-staging'
+```
+
+Замените примеры на точные настройки выделенного тестового проекта. Временный
+ключ для apply использует `databases.read/write`, `tables.read/write`,
+`columns.read/write`, `indexes.read/write`, `rows.read`. Инструмент проверяет
+схему перед записью, создаёт только недостающее, не меняет готовые таблицы и
+откажет при неизвестных объектах, данных или публичных правах. После проверки
+отзовите ключ. Для существующей базы используйте `verify` вместо `apply-empty`,
+без `--confirm-empty-target` и без *write* scopes. Это проверка схемы, не
+перенос или очистка данных.
+
+## Переменные
+
+В **Project → Settings → Variables**:
+
+| Ключ | Значение |
+|---|---|
+| `DDM_IP_PROVIDERS` | Опционально. Упорядоченное подмножество `tracker.ru,api.ipify.org,checkip.amazonaws.com,icanhazip.com` без URL, пробелов и повторов. По умолчанию весь список в этом порядке. |
+| `DDM_INVENTORY_INTERVAL` | Опционально. По умолчанию `86400` секунд, допустимы значения от 0 до 604800. `0` отключает обнаружение доменов, но не проверки IP/A-записей. |
+| `DDM_TELEGRAM_BOT_TOKEN` | Только Telegram-режим. Secret, токен отдельного бота. |
+| `DDM_TELEGRAM_CHAT_ID` | Только Telegram-режим. Точный ID личного чата с ботом, не канал/группа и не @username. |
+| `DDM_TELEGRAM_TUNNEL_HOST`, `DDM_TELEGRAM_TUNNEL_PORT` | Опционально и только парой. Приватный RFC1918 IPv4 и порт выделенного TCP-ретранслятора только к Telegram. |
+
+Project Secrets наследуются всеми ресурсами этого проекта. Не подключайте к
+нему посторонний код. При включённом ретрансляторе TLS по-прежнему проверяет
+`api.telegram.org`, а прямой fallback выключен. Без обеих переменных
+используется прямое соединение. Не указывайте общий HTTP/SOCKS proxy.
+
+В **Function → Settings → Environment variables**:
+
+| Ключ | Значение |
+|---|---|
+| `DDM_MODE` | Сначала `dry-run`; `armed` только после допуска рабочего DNS. |
+| `DDM_PROJECT_ID`, `DDM_FUNCTION_ID`, `DDM_DATABASE_ID` | Точные идентификаторы этой функции, проекта и выбранной схемы. |
+| `DDM_APPWRITE_ENDPOINT` | Проверяемый HTTPS URL API с `/v1`. |
+| `DDM_APPWRITE_DIRECT_HOST` | Достижимый из рантайма доверенный адрес того же Appwrite. Переопределяет только TCP-адрес. TLS Host/SNI остаются от HTTPS URL. Прямой fallback отсутствует. |
+| `DDM_TABLES_AUTH` | `ephemeral`. Использует Appwrite scoped key, не задавайте `DDM_TABLES_KEY`. |
+| `DDM_CONTROL_SECRET` | Secret для приватных ручных проверок, случайная строка 32–256 символов. |
+| `DDM_TRUST_APPWRITE_SCHEDULER` | `1` только при согласованном переходе на native schedule. |
+| `DDM_ARM_CONFIRM` | В рабочем режиме `ddm-production`; оставить пустым до допуска. |
+| `DDM_TIMEWEB_TOKEN` | Secret учётной записи/скоупа Timeweb, не нужен для ручного dry-run. |
+| `DDM_NOTIFY_CHANNEL` | `telegram` или `none`. Для новой установки рекомендуются только эти режимы. |
+| `DDM_ENABLE_TELEGRAM` | `1` только при выбранном `telegram`. |
+| `DDM_TELEGRAM_CHAT_CONFIRM` | Secret, точное подтверждение настроенного личного chat ID. |
+| `DDM_TELEGRAM_RELEASE_CONFIRM` | Fingerprint проверенного релиза в Telegram-режиме. |
+| `DDM_ENABLE_DNS_ONLY` / `DDM_DNS_RELEASE_CONFIRM` | При `none`: `1` и fingerprint проверенного релиза соответственно. |
+
+Не смешивайте режимы. Не добавляйте `DDM_MAX_*`, `DDM_EMAIL_*`, SMTP и
+`DDM_ENABLE_EMAIL` к Telegram/DNS-only. Модули совместимости из исходной
+сборки сохраняют её fingerprint, но для них нет отдельных функций, вебхуков,
+зависимостей или автоматической настройки. Документированный рабочий путь
+только `ip_cycle.py`. Пустые значения для двух параметров мониторинга
+недопустимы: удалите необязательную переменную, чтобы вернуть default.
+
+[Изменения переменных требуют нового деплоймента](https://appwrite.io/docs/products/functions/environment-variables).
+Не дублируйте project-параметры в Function: локальные переменные имеют
+приоритет. После проверки на холодном экземпляре включайте `*/5 * * * *`
+только для **единственного** writer. Не меняйте пятиминутный интервал без
+пересмотра ключа дедупликации. [Порядок проверок и отката](OPERATIONS.md).

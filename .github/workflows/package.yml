@@ -1,0 +1,41 @@
+name: Verify and package Appwrite worker
+'on':
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Verify source and run offline tests
+        env:
+          PYTHONPATH: tools:functions
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python functions/build_check.py
+          python -m unittest discover -s tests -q
+      - name: Build Appwrite archive and verify output
+        run: |
+          mkdir -p dist
+          python tools/build_bundle.py dist/dynip4appwrite.tar.gz > dist/release.json
+          cat dist/release.json
+      - name: Store downloadable archive (no deployment)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dynip4appwrite-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

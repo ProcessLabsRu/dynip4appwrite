@@ -1,0 +1,22 @@
+{
+  "projectId": "replace-with-test-project",
+  "endpoint": "https://appwrite.example.invalid/v1",
+  "functions": [
+    {
+      "$id": "ddm-ip-staging",
+      "name": "Dynamic IP Manager (disarmed)",
+      "runtime": "python-3.12",
+      "path": "functions",
+      "entrypoint": "ip_cycle.py",
+      "commands": "python3 build_check.py",
+      "execute": [],
+      "events": [],
+      "schedule": "",
+      "interval": 0,
+      "timeout": 90,
+      "enabled": false,
+      "logging": false,
+      "scopes": ["rows.read", "rows.write"]
+    }
+  ]
+}
