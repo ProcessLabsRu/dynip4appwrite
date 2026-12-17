@@ -7,7 +7,7 @@ import re
 import time
 from uuid import NAMESPACE_URL, uuid5
 
-from . import emailflow, inventory, telegramflow
+from . import appriseflow, emailflow, inventory, telegramflow
 from .maxflow import max_payload, send_pending
 from .net import Error, key
 from .state import equal, journal, now_text, singleton, status
@@ -53,6 +53,8 @@ def notices(db, selection, name, event, subject, text):
     channel, target = selection
     if channel == "email":
         return [emailflow.effect(target, key(name, event), subject, text)]
+    if channel == "apprise":
+        return [appriseflow.effect(target, key(name, event), subject, text)]
     if channel == "telegram":
         return [telegramflow.effect(target, key(name, event), subject, text)]
     if channel == "max":
@@ -333,7 +335,7 @@ def sync_dns(db, http, ip, token, check_id, selection, *, require_complete=False
         try:
             remote = remote_value(http, token, want)
         except Error as error:
-            if want["prior"] != ip or selection[0] in {"email", "telegram", "none"}:
+            if want["prior"] != ip or selection[0] in {"apprise", "email", "telegram", "none"}:
                 report.append((want["name"], "несоответствие" if error.status == 409 else "нет чтения"))
             continue
         if remote == ip:
@@ -397,18 +399,20 @@ def finalize_events(db, http):
 
 def do_cycle(
     db, http, *, mode, timeweb_token=None, max_token=None, email_messaging=None,
-    slot=None, inventory_interval=0, no_notifications=False, telegram=None, ip_sources=IP_SOURCES,
+    slot=None, inventory_interval=0, no_notifications=False, telegram=None, apprise=None, ip_sources=IP_SOURCES,
     include_subdomains=False,
 ):
     if mode not in {"dry-run", "staging", "armed"}:
         raise Error("unrecognized execution mode")
     if mode == "armed" and (
-        not timeweb_token or sum(bool(v) for v in (max_token, email_messaging, no_notifications, telegram)) != 1
+        not timeweb_token or sum(bool(v) for v in (max_token, email_messaging, no_notifications, telegram, apprise)) != 1
     ):
         raise Error("select an explicit single notification policy in armed mode")
     selection = ("none", None)
     if mode == "armed" and not no_notifications:
-        if telegram:
+        if apprise:
+            selection = ("apprise", apprise.binding)
+        elif telegram:
             selection = ("telegram", telegram.binding)
         else:
             selection = ("email", email_messaging.target) if email_messaging else ("max", None)
@@ -426,6 +430,8 @@ def do_cycle(
                     if selection[0] == "email" else 0)
             if selection[0] == "email":
                 finalize_events(db, http)
+            elif selection[0] == "apprise":
+                sent = appriseflow.send_pending(db, apprise)
             return {"mode": mode, "outcome": "ALREADY_CHECKED", "dns_results": 0, "sent": sent}
         outcome = record_check(db, ip, source, check_id, selection=selection, slot=tick)
         report = []
@@ -438,7 +444,7 @@ def do_cycle(
                 diagnostics = [(fqdn, result) for fqdn, result in report
                                if result not in {"обновлено", "сверено"}]
                 if selection[0] != "none" and (diagnostics or (outcome == "CHANGED" and not report)):
-                    if selection[0] in {"email", "telegram"}:
+                    if selection[0] in {"apprise", "email", "telegram"}:
                         diagnostics = sorted(set(diagnostics))
                     text = "Timeweb DNS: " + (
                         "; ".join(f"{fqdn}: {result}" for fqdn, result in diagnostics)
@@ -479,6 +485,9 @@ def do_cycle(
                 inventory_status = {"failed": True, "reason": "subdomain-catalog-unverified"}
             except Error:
                 inventory_status = {"failed": True}
+        # Do not let a slow Apprise send delay hourly inventory/DNS.
+        if selection[0] == "apprise":
+            sent = appriseflow.send_pending(db, apprise)
         result = {"mode": mode, "outcome": outcome, "dns_results": len(report), "sent": sent}
         if no_notifications:
             result["notifications"] = "disabled"

@@ -14,6 +14,7 @@ from .manualsync import REQUEST_ID, sync as manual_sync
 from .maxflow import handle_webhook
 from .net import ID, Error, Http, Tables
 from .state import Busy
+from .appriseflow import Apprise
 from .telegramflow import Telegram
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -142,6 +143,18 @@ def _sync_control(req, env):
     )
 
 
+def _notify_channel(env):
+    channel = env.get("DDM_NOTIFY_CHANNEL", "")
+    opt_in = env.get("DDM_ENABLE_APPRISE", "0")
+    if opt_in not in {"0", "1"}:
+        raise Error("invalid Apprise notification opt-in")
+    if opt_in == "1":
+        if channel not in {"apprise", "telegram"}:
+            raise Error("Apprise requires an explicit migration channel")
+        return "apprise"
+    return channel
+
+
 def cycle_main(context, env=os.environ):
     manual = False
     try:
@@ -166,7 +179,7 @@ def cycle_main(context, env=os.environ):
                 or env.get("DDM_TABLES_AUTH") != "ephemeral"
                 or env.get("DDM_DATABASE_ID") != EMAIL_PRODUCTION_DB
                 or env.get("DDM_ENABLE_MANUAL_SYNC") != "1"
-                or env.get("DDM_NOTIFY_CHANNEL") not in {"telegram", "none"}
+                or _notify_channel(env) not in {"apprise", "telegram", "none"}
                 or env.get("DDM_TRUST_APPWRITE_SCHEDULER") != "1"
             ):
                 return context.res.json({"status": "manual-sync-disabled"}, 403)
@@ -200,9 +213,9 @@ def cycle_main(context, env=os.environ):
             # synthetic staging test and dedicated operator /sync route.
             mode = "dry-run"
         db, http = tables(env, req)
-        email, max_token, no_notifications, telegram = None, None, False, None
+        email, max_token, no_notifications, telegram, apprise = None, None, False, None, None
         if mode == "armed":
-            channel = env.get("DDM_NOTIFY_CHANNEL", "")
+            channel = _notify_channel(env)
             if channel == "email" and (
                 env.get("DDM_ENABLE_EMAIL") == "1"
                 and env.get("DDM_DATABASE_ID") == EMAIL_PRODUCTION_DB
@@ -218,6 +231,21 @@ def cycle_main(context, env=os.environ):
                 email = Messaging(db, env.get("DDM_EMAIL_TARGET_ID"))
                 email.verify_preflight(
                     env.get("DDM_PROJECT_ID"), deployed, env.get("DDM_EMAIL_TARGET_SHA256"),
+                )
+            elif channel == "apprise" and (
+                env.get("DDM_ENABLE_APPRISE") == "1"
+                and env.get("DDM_DATABASE_ID") == EMAIL_PRODUCTION_DB
+                and _runtime_identity(env) and env.get("DDM_TABLES_AUTH") == "ephemeral"
+                and not any(value for name, value in env.items()
+                            if name.startswith(("DDM_EMAIL_", "DDM_MAX_", "DDM_SMTP_")))
+                and not env.get("DDM_ENABLE_EMAIL")
+            ):
+                if not hmac.compare_digest(env.get("DDM_APPRISE_RELEASE_CONFIRM", ""), release()):
+                    raise Error("exact Apprise release is not confirmed")
+                apprise = Apprise(
+                    http, env.get("DDM_APPRISE_URL"), env.get("DDM_APPRISE_USER"),
+                    env.get("DDM_APPRISE_PASSWORD"), env.get("DDM_APPRISE_TAG"),
+                    connect_host=env.get("DDM_APPRISE_CONNECT_HOST") or None,
                 )
             elif channel == "telegram" and (
                 env.get("DDM_ENABLE_TELEGRAM") == "1"
@@ -255,7 +283,10 @@ def cycle_main(context, env=os.environ):
             else:
                 raise Error("explicit exclusive notification channel required")
         if manual:
-            selection = ("telegram", telegram.binding) if telegram else ("none", None)
+            selection = (
+                ("apprise", apprise.binding) if apprise else
+                ("telegram", telegram.binding) if telegram else ("none", None)
+            )
             result, code = manual_sync(
                 db, http, request_id=request_id, timeweb_token=env.get("DDM_TIMEWEB_TOKEN"),
                 selection=selection, sources=ip_sources, include_subdomains=include_subdomains,
@@ -267,9 +298,12 @@ def cycle_main(context, env=os.environ):
         result = do_cycle(
             db, http, mode=mode, timeweb_token=env.get("DDM_TIMEWEB_TOKEN"),
             max_token=max_token, email_messaging=email, no_notifications=no_notifications, telegram=telegram,
+            apprise=apprise,
             inventory_interval=inventory_interval, ip_sources=ip_sources,
             include_subdomains=include_subdomains,
         )
+        if scheduled and mode == "armed" and apprise is not None:
+            result = result | {"notifications": "apprise"}
         return context.res.json(result | {"release": release()})
     except Busy:
         if manual:
@@ -283,7 +317,7 @@ def cycle_main(context, env=os.environ):
 def webhook_main(context, env=os.environ):
     try:
         mode = _mode(env)
-        if mode == "dry-run" or env.get("DDM_NOTIFY_CHANNEL") in {"email", "none", "telegram"}:
+        if mode == "dry-run" or env.get("DDM_NOTIFY_CHANNEL") in {"apprise", "email", "none", "telegram"}:
             return context.res.json({"status": "webhook-disabled"}, 503)
         req = context.req
         db, _ = tables(env, req, seconds=18)

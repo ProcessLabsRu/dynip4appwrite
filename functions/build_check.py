@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent
 FILES = (
     "ip_cycle.py", "max_webhook.py", "ddm/__init__.py", "ddm/net.py", "ddm/state.py",
     "ddm/maxflow.py", "ddm/cycle.py", "ddm/runtime.py", "ddm/inventory.py", "ddm/emailflow.py",
-    "ddm/telegramflow.py", "ddm/manualsync.py", "ddm/subdomain_catalog.py",
+    "ddm/appriseflow.py", "ddm/telegramflow.py", "ddm/manualsync.py", "ddm/subdomain_catalog.py",
 )
 RUNTIME = "python-3.12"
 
