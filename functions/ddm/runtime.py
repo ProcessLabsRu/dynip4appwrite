@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .cycle import IP_SOURCES, do_cycle
 from .emailflow import EMAIL_PRODUCTION_DB, Messaging
+from .manualsync import REQUEST_ID, sync as manual_sync
 from .maxflow import handle_webhook
 from .net import ID, Error, Http, Tables
 from .state import Busy
@@ -130,7 +131,19 @@ def _cycle_config(env):
     return sources, int(interval)
 
 
+def _sync_control(req, env):
+    given = _header(req, "x-ddm-sync-secret")
+    expected = env.get("DDM_MANUAL_SYNC_SECRET", "")
+    return (
+        isinstance(given, str) and len(given) <= 256
+        and isinstance(expected, str) and 32 <= len(expected) <= 256
+        and expected != env.get("DDM_CONTROL_SECRET")
+        and hmac.compare_digest(given.encode(), expected.encode())
+    )
+
+
 def cycle_main(context, env=os.environ):
+    manual = False
     try:
         mode = _mode(env)
         req = context.req
@@ -142,9 +155,34 @@ def cycle_main(context, env=os.environ):
             env.get("DDM_TRUST_APPWRITE_SCHEDULER") == "1"
             and _runtime_identity(env) and trigger == "schedule"
         )
-        if not scheduled and not _control(req, env):
+        manual = not scheduled and req.path == "/sync"
+        if manual:
+            if not _sync_control(req, env):
+                return context.res.json({"status": "unauthorized"}, 401)
+            if req.method != "POST":
+                return context.res.json({"status": "method-not-allowed"}, 405, {"Allow": "POST"})
+            if (
+                mode != "armed" or trigger != "http" or not _runtime_identity(env)
+                or env.get("DDM_TABLES_AUTH") != "ephemeral"
+                or env.get("DDM_DATABASE_ID") != EMAIL_PRODUCTION_DB
+                or env.get("DDM_ENABLE_MANUAL_SYNC") != "1"
+                or env.get("DDM_NOTIFY_CHANNEL") not in {"telegram", "none"}
+                or env.get("DDM_TRUST_APPWRITE_SCHEDULER") != "1"
+            ):
+                return context.res.json({"status": "manual-sync-disabled"}, 403)
+            request_id = _header(req, "x-ddm-request-id")
+            if (
+                not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id)
+                or req.body_binary not in (None, b"") or getattr(req, "query_string", "")
+            ):
+                return context.res.json({"status": "invalid-manual-sync-request"}, 400)
+        elif not scheduled and not _control(req, env):
             return context.res.json({"status": "unauthorized"}, 401)
         ip_sources, inventory_interval = _cycle_config(env)
+        catalog_opt = env.get("DDM_ENABLE_SUBDOMAIN_CATALOG", "0")
+        if catalog_opt not in {"0", "1"}:
+            raise Error("invalid subdomain catalog opt-in")
+        include_subdomains = catalog_opt == "1"
         if req.path == "/health" and not scheduled:
             return context.res.json({"release": release(), "mode": mode})
         synthetic_tick = (
@@ -153,10 +191,13 @@ def cycle_main(context, env=os.environ):
             and _runtime_identity(env) and trigger == "http"
             and req.method == "POST" and req.path == "/staging-tick"
         )
-        if not scheduled and not synthetic_tick and (req.method != "POST" or req.path not in {"/", "/dry-run"}):
+        if not scheduled and not synthetic_tick and not manual and (
+            req.method != "POST" or req.path not in {"/", "/dry-run"}
+        ):
             return context.res.json({"status": "not-found"}, 404)
-        if not scheduled and not synthetic_tick:
-            # Authorized direct calls are read-only outside an explicit synthetic staging test.
+        if not scheduled and not synthetic_tick and not manual:
+            # Ordinary authorized direct calls are read-only outside an explicit
+            # synthetic staging test and dedicated operator /sync route.
             mode = "dry-run"
         db, http = tables(env, req)
         email, max_token, no_notifications, telegram = None, None, False, None
@@ -213,13 +254,27 @@ def cycle_main(context, env=os.environ):
                     http.add_max_ca(env.get("DDM_MAX_CA_PEM", ""), env.get("DDM_MAX_CA_SHA256", ""))
             else:
                 raise Error("explicit exclusive notification channel required")
+        if manual:
+            selection = ("telegram", telegram.binding) if telegram else ("none", None)
+            result, code = manual_sync(
+                db, http, request_id=request_id, timeweb_token=env.get("DDM_TIMEWEB_TOKEN"),
+                selection=selection, sources=ip_sources, include_subdomains=include_subdomains,
+            )
+            result |= {"release": release()}
+            if result.get("retry_after"):
+                return context.res.json(result, code, {"Retry-After": str(result["retry_after"])})
+            return context.res.json(result, code)
         result = do_cycle(
             db, http, mode=mode, timeweb_token=env.get("DDM_TIMEWEB_TOKEN"),
             max_token=max_token, email_messaging=email, no_notifications=no_notifications, telegram=telegram,
             inventory_interval=inventory_interval, ip_sources=ip_sources,
+            include_subdomains=include_subdomains,
         )
         return context.res.json(result | {"release": release()})
     except Busy:
+        if manual:
+            return context.res.json({"status": "busy", "retryable": True, "retry_after": 15}, 409,
+                                    {"Retry-After": "15"})
         return context.res.json({"status": "busy"}, 409)
     except (Error, OSError, ValueError, KeyError, TypeError):
         return context.res.json({"status": "unavailable"}, 503)

@@ -280,15 +280,18 @@ def patch_dns(http, token, want):
     )
 
 
-def sync_dns(db, http, ip, token, check_id, selection):
+def sync_dns(db, http, ip, token, check_id, selection, *, require_complete=False):
     report = []
     state = db.get("system_state", "primary") or {}
     watermark = state.get("last_ip_check_at")
     # Recover all ambiguous DNS attempts by readback, even if a newer IP was observed.
     uncertain = set()
+    resolved = set()
     filters = (equal("kind", "dns"), equal("status", "held", "sending"))
     for op in db.rows("ddm_effects", filters, cap=1000):
         if http.remaining() < 12:
+            if require_complete:
+                raise Error("incomplete DNS readback due to deadline")
             return report
         wanted = json.loads(op["payload"])
         dns_id = wanted["record_id"]
@@ -298,15 +301,34 @@ def sync_dns(db, http, ip, token, check_id, selection):
         except Error:
             remote = None
         if remote == wanted["desired"]:
+            # Clearing an old effect is not proof of today's A record.
+            # Only mark a current, still eligible target as checked for the
+            # complete manual report; otherwise discover rechecks it normally.
+            current_match = not require_complete or (
+                wanted["desired"] == ip and guard(db, wanted, watermark)
+            )
             confirm_dns(db, op["$id"], wanted, watermark, selection)
             uncertain.discard(dns_id)
-            report.append((wanted["name"], "сверено"))
+            if current_match:
+                if not require_complete or dns_id not in resolved:
+                    report.append((wanted["name"], "сверено"))
+                resolved.add(dns_id)
         elif op["status"] == "sending":
             status(db, op["$id"], "held")
     for want in discover(db, ip):
         if http.remaining() < 17:
+            if require_complete:
+                raise Error("incomplete DNS reconciliation due to deadline")
             break
-        if want["record_id"] in uncertain or not guard(db, want, watermark):
+        if require_complete and want["record_id"] in resolved:
+            continue
+        if want["record_id"] in uncertain:
+            if require_complete:
+                report.append((want["name"], "предыдущая запись не подтверждена"))
+            continue
+        if not guard(db, want, watermark):
+            if require_complete:
+                report.append((want["name"], "локальная запись изменилась, без записи DNS"))
             continue
         try:
             remote = remote_value(http, token, want)
@@ -318,6 +340,8 @@ def sync_dns(db, http, ip, token, check_id, selection):
             # Operator-side convergence is not a license to rewrite a stale baseline.
             if want["prior"] != ip:
                 report.append((want["name"], "уже совпадает, база без правок"))
+            elif require_complete:
+                report.append((want["name"], "сверено"))
             continue
         if remote != want["prior"] or want["prior"] == ip:
             report.append((want["name"], "дрейф, без записи"))
@@ -374,6 +398,7 @@ def finalize_events(db, http):
 def do_cycle(
     db, http, *, mode, timeweb_token=None, max_token=None, email_messaging=None,
     slot=None, inventory_interval=0, no_notifications=False, telegram=None, ip_sources=IP_SOURCES,
+    include_subdomains=False,
 ):
     if mode not in {"dry-run", "staging", "armed"}:
         raise Error("unrecognized execution mode")
@@ -447,7 +472,11 @@ def do_cycle(
         if mode == "armed" and http.remaining() >= 30:
             try:
                 if inventory.due(db, inventory_interval):
-                    inventory_status = inventory.reconcile(db, http, timeweb_token, dnsname, ipv4)
+                    inventory_status = inventory.reconcile(
+                        db, http, timeweb_token, dnsname, ipv4, include_subdomains=include_subdomains,
+                    )
+            except inventory.subdomain_catalog.CatalogUnverified:
+                inventory_status = {"failed": True, "reason": "subdomain-catalog-unverified"}
             except Error:
                 inventory_status = {"failed": True}
         result = {"mode": mode, "outcome": outcome, "dns_results": len(report), "sent": sent}

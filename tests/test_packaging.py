@@ -10,7 +10,7 @@ from pathlib import Path
 from build_bundle import FILES, bundle
 from build_check import ROOT, verify
 from schema import full_manifest
-from tables import SPEC, Refused, apply, inspect, target
+from tables import SPEC, Refused, apply, inspect, target, upgrade_subdomains
 
 
 class FixtureAPI:
@@ -83,16 +83,16 @@ class PackageTests(unittest.TestCase):
     def test_schema_idempotent_and_preserves_nonempty(self):
         db = "ddm-0123456789ab-staging"
         api = FixtureAPI()
-        self.assertEqual(len(SPEC), 11)
-        self.assertEqual(len(apply(api, db)), 11)
+        self.assertEqual(len(SPEC), 12)
+        self.assertEqual(len(apply(api, db)), 12)
         count = len(api.posts)
-        self.assertEqual(len(apply(api, db)), 11)
+        self.assertEqual(len(apply(api, db)), 12)
         self.assertEqual(len(api.posts), count)
         api.nonempty.add(f"tablesdb/{db}/tables/dns_records")
         with self.assertRaises(Refused):
             apply(api, db)
         self.assertEqual(len(api.posts), count)
-        self.assertEqual(len(inspect(api, db)), 11)
+        self.assertEqual(len(inspect(api, db)), 12)
 
     def test_public_acl_detected_before_schema_post(self):
         db = "ddm-0123456789ab-staging"
@@ -103,6 +103,27 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(Refused):
             apply(api, db)
         self.assertEqual(len(api.posts), old)
+
+    def test_additive_upgrade_does_not_read_or_modify_base_rows(self):
+        db = "ddm-0123456789ab-staging"
+        api = FixtureAPI()
+        apply(api, db)
+        base = f"tablesdb/{db}/tables"
+        catalog = base + "/subdomains"
+        api.items = {k:v for k,v in api.items.items() if not k.startswith(catalog)}
+        api.nonempty.add(base + "/dns_records")
+        api.posts.clear()
+        base_before = dict(api.items)
+        self.assertEqual(len(upgrade_subdomains(api, db)), 12)
+        self.assertTrue(all(path == base or path.startswith(catalog+"/") for path in api.posts))
+        self.assertEqual({k:v for k,v in api.items.items() if not k.startswith(catalog)}, base_before)
+        api.posts.clear()
+        self.assertEqual(len(upgrade_subdomains(api, db)), 12)
+        self.assertEqual(api.posts, [])
+        api.items.pop(base + "/domains")
+        with self.assertRaises(Refused):
+            upgrade_subdomains(api, db)
+        self.assertEqual(api.posts, [])
 
     def test_target_blocks_malformed_or_ambiguous_endpoint(self):
         ok = "https://appwrite.example.invalid/v1"

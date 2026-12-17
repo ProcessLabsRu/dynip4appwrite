@@ -5,6 +5,7 @@ import json
 from datetime import UTC, datetime
 from urllib.parse import urlencode
 
+from . import subdomain_catalog
 from .net import Error
 from .state import now_text
 
@@ -42,8 +43,9 @@ def _id(value):
     return str(value)
 
 
-def scan(http, token, dnsname, ipv4):
-    domains, records = {}, {}
+def scan(http, token, dnsname, ipv4, *, include_subdomains=False):
+    domains, records, children = {}, {}, {}
+    child_names = set()
     total = None
     for page in range(25):
         q = urlencode({"limit": PAGE_SIZE, "offset": page * PAGE_SIZE,
@@ -63,7 +65,10 @@ def scan(http, token, dnsname, ipv4):
             row = "tw-domain-" + nr
             if row in domains:
                 raise Error("duplicate domain inventory identity")
-            domains[row] = {"timeweb_domain_id": nr, "fqdn": dnsname(d.get("fqdn"))}
+            zone = dnsname(d.get("fqdn"))
+            domains[row] = {"timeweb_domain_id": nr, "fqdn": zone}
+            if include_subdomains:
+                subdomain_catalog.capture_zone(children, child_names, row, zone, d.get("subdomains"), dnsname)
         if len(domains) == total:
             break
     if total is None or total != len(domains):
@@ -101,7 +106,7 @@ def scan(http, token, dnsname, ipv4):
                 "timeweb_record_id": nr, "domain_row_id": d, "name": fqdn,
                 "type": "A", "value": value, "ttl": ttl,
             }
-    return domains, records
+    return (domains, records, children) if include_subdomains else (domains, records)
 
 
 def due(db, seconds: int) -> bool:
@@ -113,15 +118,27 @@ def due(db, seconds: int) -> bool:
         return True
     try:
         when = datetime.fromisoformat(last)
-        return (datetime.now(UTC) - when).total_seconds() >= seconds
+        current = datetime.now(UTC)
+        if when.tzinfo is None or when > current:
+            raise ValueError()
+        # Align to UTC epoch slots, rather than delaying each run by the
+        # previous start/finish time. Failures leave the watermark unchanged.
+        return current.timestamp() // seconds > when.timestamp() // seconds
     except (ValueError, TypeError):
         raise Error("invalid inventory watermark") from None
 
 
-def reconcile(db, http, token, dnsname, ipv4) -> dict:
-    proved = scan(http, token, dnsname, ipv4)
-    if proved != scan(http, token, dnsname, ipv4):
+def read_consistent(http, token, dnsname, ipv4, *, include_subdomains=False):
+    proved = scan(http, token, dnsname, ipv4, include_subdomains=include_subdomains)
+    again = scan(http, token, dnsname, ipv4, include_subdomains=include_subdomains)
+    if proved[:2] != again[:2]:
         raise Error("inventory changed between consecutive full scans")
+    if include_subdomains and proved[2] != again[2]:
+        raise subdomain_catalog.CatalogUnverified("subdomain inventory changed between consecutive full scans")
+    return proved
+
+
+def prepare(db, proved):
     changes = []
     touched = now_text()
     for table, assignment, flag in (
@@ -148,8 +165,22 @@ def reconcile(db, http, token, dnsname, ipv4) -> dict:
         for row_id, old in known.items():
             if row_id not in assignment and old.get("is_active") is True:
                 changes.append((table, row_id, {"is_active": False, "updated_at": touched}, False))
+    child_changes = None
+    if len(proved) == 3:
+        child_changes = subdomain_catalog.prepare(db, proved[2], touched)
+        changes.extend(child_changes)
     if len(changes) > MAX_CHANGES:
         raise Error("inventory change cap; review manually")
+    return changes, touched, len(child_changes) if child_changes is not None else None
+
+
+def apply(db, prepared, *, advance_watermark=True):
+    changes, touched, child_count = prepared
+    result = {"changes": len(changes) - (child_count or 0)}
+    if child_count is not None:
+        result["subdomain_changes"] = child_count
+    if not changes and not advance_watermark:
+        return result
     tx = db.begin()
     writing_commit = False
     try:
@@ -158,9 +189,10 @@ def reconcile(db, http, token, dnsname, ipv4) -> dict:
                 db.create(table, row, change, tx)
             else:
                 db.change(table, row, change, tx)
-        db.change("system_state", "primary", {
-            "last_domain_sync_at": touched, "updated_at": touched,
-        }, tx, upsert=True)
+        if advance_watermark:
+            db.change("system_state", "primary", {
+                "last_domain_sync_at": touched, "updated_at": touched,
+            }, tx, upsert=True)
         writing_commit = True
         db.finish(tx, "commit")
     except Error:
@@ -170,4 +202,9 @@ def reconcile(db, http, token, dnsname, ipv4) -> dict:
             except Error:
                 pass
         raise
-    return {"changes": len(changes)}
+    return result
+
+
+def reconcile(db, http, token, dnsname, ipv4, *, include_subdomains=False):
+    proved = read_consistent(http, token, dnsname, ipv4, include_subdomains=include_subdomains)
+    return apply(db, prepare(db, proved))

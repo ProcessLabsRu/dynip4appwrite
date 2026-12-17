@@ -460,6 +460,62 @@
       "permissions": [],
       "rowSecurity": false
     },
+    "subdomains": {
+      "columns": [
+        {
+          "key": "timeweb_subdomain_id",
+          "required": true,
+          "size": 21,
+          "type": "varchar"
+        },
+        {
+          "key": "domain_row_id",
+          "required": true,
+          "size": 36,
+          "type": "varchar"
+        },
+        {
+          "key": "fqdn",
+          "required": true,
+          "size": 253,
+          "type": "varchar"
+        },
+        {
+          "key": "is_active",
+          "required": true,
+          "type": "boolean"
+        },
+        {
+          "key": "first_seen_at",
+          "required": true,
+          "type": "datetime"
+        },
+        {
+          "key": "updated_at",
+          "required": true,
+          "type": "datetime"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "domain_row_id",
+            "is_active"
+          ],
+          "key": "by_domain_active",
+          "type": "key"
+        },
+        {
+          "columns": [
+            "fqdn"
+          ],
+          "key": "by_fqdn",
+          "type": "key"
+        }
+      ],
+      "permissions": [],
+      "rowSecurity": false
+    },
     "system_state": {
       "columns": [
         {
@@ -549,5 +605,5 @@
       "rowSecurity": false
     }
   },
-  "version": 1
+  "version": 2
 }

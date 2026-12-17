@@ -17,6 +17,8 @@ from schema import full_manifest
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,35}")
 STAGING_DB = re.compile(r"ddm-[a-f0-9]{12}-staging")
 SPEC = full_manifest()["tables"]
+SUBDOMAIN_TABLE = "subdomains"
+BASE_TABLES = frozenset(SPEC) - {SUBDOMAIN_TABLE}
 
 
 class Refused(RuntimeError):
@@ -121,7 +123,7 @@ def index_equal(actual, spec, ready):
     )
 
 
-def inspect(api, dbid, *, partial=False, empty=False):
+def inspect(api, dbid, *, partial=False, empty=False, optional_partial_table=None):
     base = f"tablesdb/{dbid}"
     db = api.call("GET", base, missing=partial)
     if db is None and partial:
@@ -129,7 +131,8 @@ def inspect(api, dbid, *, partial=False, empty=False):
     if db.get("$id") != dbid or db.get("name") != dbid or db.get("enabled") is not True:
         raise Refused("database identity, name or enablement differs")
     listing = names(api.call("GET", base + "/tables"), "tables", "$id")
-    if set(listing) - SPEC.keys() or (not partial and listing.keys() != SPEC.keys()):
+    mandatory = SPEC.keys() - {optional_partial_table}
+    if set(listing) - SPEC.keys() or (not partial and not mandatory <= listing.keys()):
         raise Refused("unexpected managed tables")
     for table in sorted(listing):
         path = base + "/tables/" + table
@@ -144,12 +147,13 @@ def inspect(api, dbid, *, partial=False, empty=False):
             rows = api.call("GET", path + '/rows?queries%5B%5D=%7B%22method%22%3A%22limit%22%2C%22values%22%3A%5B1%5D%7D')
             if rows.get("total") != 0 or rows.get("rows") != []:
                 raise Refused("initialization requires an empty database; use verify for existing deployments")
+        table_partial = partial or table == optional_partial_table
         for group, eq in (("columns", column_equal), ("indexes", index_equal)):
             actual = names(api.call("GET", path + "/" + group), group, "key")
             expected = {spec["key"]: spec for spec in SPEC[table][group]}
-            if set(actual) - expected.keys() or (not partial and actual.keys() != expected.keys()):
+            if set(actual) - expected.keys() or (not table_partial and actual.keys() != expected.keys()):
                 raise Refused(f"unexpected {table} {group}")
-            if any(not eq(v, expected[k], not partial) for k, v in actual.items()):
+            if any(not eq(v, expected[k], not table_partial) for k, v in actual.items()):
                 raise Refused(f"incompatible {table} {group}")
     return set(listing)
 
@@ -181,34 +185,50 @@ def apply(api, dbid):
     db = ensure(api, base, "tablesdb", {"databaseId": dbid, "name": dbid, "enabled": True})
     if db.get("$id") != dbid or db.get("name") != dbid or db.get("enabled") is not True:
         raise Refused("created database identity not confirmed")
-    for table, spec in SPEC.items():
-        path = base + "/tables/" + table
-        obj = ensure(api, path, base + "/tables", {
-            "tableId": table, "name": table, "permissions": [], "rowSecurity": False,
-        })
-        if obj.get("$id") != table or obj.get("$permissions") != [] or obj.get("rowSecurity") is not False:
-            raise Refused("created table identity or ACL does not match")
-        for col in spec["columns"]:
-            target_path = path + "/columns/" + col["key"]
-            ensure(api, target_path, path + "/columns/" + col["type"],
-                   {key: value for key, value in col.items() if key != "type"})
-            if not column_equal(await_index_or_column(api, target_path), col, True):
-                raise Refused("created column differs")
-        for index in spec["indexes"]:
-            target_path = path + "/indexes/" + index["key"]
-            ensure(api, target_path, path + "/indexes", index)
-            if not index_equal(await_index_or_column(api, target_path), index, True):
-                raise Refused("created index differs")
+    for table in SPEC:
+        ensure_table(api, base, table)
     return inspect(api, dbid, empty=True)
+
+
+def ensure_table(api, base, table):
+    spec = SPEC[table]
+    path = base + "/tables/" + table
+    obj = ensure(api, path, base + "/tables", {
+        "tableId": table, "name": table, "permissions": [], "rowSecurity": False,
+    })
+    if obj.get("$id") != table or obj.get("$permissions") != [] or obj.get("rowSecurity") is not False:
+        raise Refused("created table identity or ACL does not match")
+    for col in spec["columns"]:
+        target_path = path + "/columns/" + col["key"]
+        ensure(api, target_path, path + "/columns/" + col["type"],
+               {key: value for key, value in col.items() if key != "type"})
+        if not column_equal(await_index_or_column(api, target_path), col, True):
+            raise Refused("created column differs")
+    for index in spec["indexes"]:
+        target_path = path + "/indexes/" + index["key"]
+        ensure(api, target_path, path + "/indexes", index)
+        if not index_equal(await_index_or_column(api, target_path), index, True):
+            raise Refused("created index differs")
+
+
+def upgrade_subdomains(api, dbid):
+    # Preflight every pre-existing base table before writing; no access to
+    # their rows, no modifications to their columns, indexes or permissions.
+    found = inspect(api, dbid, optional_partial_table=SUBDOMAIN_TABLE)
+    if not BASE_TABLES <= found:
+        raise Refused("additive upgrade requires the complete existing base schema")
+    ensure_table(api, f"tablesdb/{dbid}", SUBDOMAIN_TABLE)
+    return inspect(api, dbid)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "verify", "apply-empty"))
+    parser.add_argument("action", choices=("plan", "verify", "apply-empty", "upgrade-subdomains"))
     parser.add_argument("--endpoint")
     parser.add_argument("--project")
     parser.add_argument("--database")
     parser.add_argument("--confirm-empty-target")
+    parser.add_argument("--confirm-additive-target")
     args = parser.parse_args()
     if args.action == "plan":
         print(json.dumps(full_manifest(), indent=2))
@@ -217,13 +237,20 @@ def main():
         parser.error("specify --endpoint, --project and --database explicitly")
     if args.action == "apply-empty" and args.confirm_empty_target != args.project + "/" + args.database:
         parser.error("apply requires the exact --confirm-empty-target PROJECT_ID/DATABASE_ID")
+    if args.action == "upgrade-subdomains" and args.confirm_additive_target != args.project + "/" + args.database:
+        parser.error("upgrade requires exact --confirm-additive-target PROJECT_ID/DATABASE_ID")
     try:
         base = target(args.endpoint, args.project, args.database)
         file = os.environ.get("DDM_SCHEMA_KEY_FILE")
         if not file:
             raise Refused("DDM_SCHEMA_KEY_FILE must point to a protected key file")
         api = API(base, args.project, key_from_file(file))
-        tables = apply(api, args.database) if args.action == "apply-empty" else inspect(api, args.database)
+        if args.action == "apply-empty":
+            tables = apply(api, args.database)
+        elif args.action == "upgrade-subdomains":
+            tables = upgrade_subdomains(api, args.database)
+        else:
+            tables = inspect(api, args.database)
         print(f"Verified {len(tables)} private Appwrite TablesDB tables")
     except (Refused, OSError, ValueError, TypeError) as error:
         parser.exit(2, f"Schema stopped: {str(error) if isinstance(error, Refused) else type(error).__name__}.\n")
